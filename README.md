@@ -1,13 +1,7 @@
 <!-- Created by 11Hopem -->
 # 📡 Cloud Logger & Observability Engine
 
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
-[![TypeScript](https://img.shields.io/badge/typescript-5.0+-blue.svg?logo=typescript)](https://www.typescriptlang.org/)
-[![Zero Crash](https://img.shields.io/badge/resilience-zero--crash%20guarantee-brightgreen.svg)](#zero-crash-guarantee)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](https://11hopem.com)
-[![Created by 11Hopem](https://img.shields.io/badge/created%20by-11Hopem-orange.svg)](https://11hopem.com)
-
-A production-grade, dual-write structured logging and observability library designed for Python and TypeScript/Node.js applications. Combines **100% Local Data Custody** (rotating JSON Lines files + SQLite index) with non-blocking, asynchronous **Cloud Telemetry** and error reporting.
+A production-grade, dual-write structured logging and observability library designed for Python and TypeScript/Node.js applications. Combines **Local Data Custody** (rotating JSON Lines files + SQLite index) with non-blocking, asynchronous **Cloud Telemetry** and error reporting.
 
 ---
 
