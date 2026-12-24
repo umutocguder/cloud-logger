@@ -55,3 +55,7 @@ id_ed25519*
 
 # graphify generated knowledge graph
 graphify-out/
+
+# Local private system status reports (NEVER commit to public repo)
+REPORT.md
+system_status.json
