@@ -15,7 +15,7 @@ def format_size(bytes_num: int) -> str:
     return f"{bytes_num:.1f} TB"
 
 def find_log_files(base_dir: Path) -> List[Path]:
-    """Find all local log files across projects in mycodespaces."""
+    """Find all local log files across projects in ~/Job."""
     log_files = []
     if base_dir.exists():
         for root, _, files in os.walk(base_dir):
@@ -57,7 +57,7 @@ def cmd_tail(args):
 
 def cmd_errors(args):
     """Show recent errors across local projects."""
-    projects_dir = Path("/Users/umut/mycodespaces")
+    projects_dir = Path("/Users/umut/Job")
     limit = args.limit or 20
     errors = []
 
@@ -95,7 +95,7 @@ def cmd_errors(args):
 
 def cmd_stats(args):
     """Display aggregate log storage and counts across all personal projects."""
-    projects_dir = Path("/Users/umut/mycodespaces")
+    projects_dir = Path("/Users/umut/Job")
     total_files = 0
     total_bytes = 0
     projects_found = []

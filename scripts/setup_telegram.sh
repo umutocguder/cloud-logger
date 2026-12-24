@@ -49,7 +49,7 @@ cat > "$WATCHDOG_PLIST" <<'EOF'
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/umut/mycodespaces/cloud-logger/scripts/run_customer_watchdog.sh</string>
+        <string>/Users/umut/Job/personal/cloud-logger/scripts/run_customer_watchdog.sh</string>
     </array>
     <key>StartInterval</key>
     <integer>300</integer>
@@ -74,7 +74,7 @@ cat > "$BOT_PLIST" <<'EOF'
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/umut/mycodespaces/cloud-logger/scripts/run_telegram_bot.sh</string>
+        <string>/Users/umut/Job/personal/cloud-logger/scripts/run_telegram_bot.sh</string>
     </array>
     <key>KeepAlive</key>
     <true/>
@@ -98,5 +98,5 @@ launchctl bootstrap "gui/$UID_NUM" "$BOT_PLIST"
 
 echo "OK: LaunchAgent servisleri baslatildi."
 echo "Test mesaji gonderiliyor..."
-cd /Users/umut/mycodespaces/cloud-logger
+cd /Users/umut/Job/personal/cloud-logger
 /usr/bin/python3 -c 'from src.telegram_notifier import send_telegram_message; ok = send_telegram_message("✅ <b>11Hopem Alarm & Durum Botu aktif!</b>\nKomutlar icin /yardim yazabilirsin."); print("Telegram test:", "BASARILI" if ok else "BASARISIZ")'

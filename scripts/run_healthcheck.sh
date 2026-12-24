@@ -4,5 +4,5 @@
 # Licensed under 11Hopem Proprietary License.
 
 set -euo pipefail
-cd /Users/umut/mycodespaces/cloud-logger
+cd /Users/umut/Job/personal/cloud-logger
 /usr/bin/python3 -m src.healthcheck || true

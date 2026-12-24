@@ -5,7 +5,7 @@
 """Local System Observability & Report Generator for personal and customer projects.
 
 Aggregates:
-- Project inventory and categories from ~/ai-context/01-projeler.md
+- Project inventory and categories from ~/Job/ai-context/01-projeler.md
 - Live web/backend HTTP reachability, latency (ms), and TLS expiry days
 - Local test suite discovery, optional test execution, and coverage extraction
 - Git working tree cleanliness, unpushed commits, and GitHub Actions CI status
@@ -38,8 +38,8 @@ from urllib.parse import urlparse
 from src.healthcheck import AgentStatus, get_launchctl_output, parse_launchctl_list, send_macos_notification
 
 HOME = Path.home()
-WORKSPACES_ROOT = HOME / "mycodespaces"
-DEFAULT_INDEX_PATH = HOME / "ai-context" / "01-projeler.md"
+WORKSPACES_ROOT = HOME / "Job"
+DEFAULT_INDEX_PATH = WORKSPACES_ROOT / "ai-context" / "01-projeler.md"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPORT_PATH = REPO_ROOT / "REPORT.md"
 DEFAULT_JSON_PATH = REPO_ROOT / "system_status.json"
@@ -159,7 +159,7 @@ def assign_priority_tier(category: str, archived: bool = False) -> str:
 
 
 def parse_project_index(text: str) -> List[ProjectEntry]:
-    """Parse ~/ai-context/01-projeler.md markdown tables into ProjectEntry records."""
+    """Parse ~/Job/ai-context/01-projeler.md markdown tables into ProjectEntry records."""
     projects: List[ProjectEntry] = []
     current_category = "Personal"
     archived = False
@@ -735,7 +735,7 @@ def render_markdown_report(
             test_cell = _format_test_cell(p.tests, p.ci_conclusion)
             branch_txt = f"`{p.git.branch}`" if p.git.branch else "—"
             issue_txt = ", ".join(p.issues) if p.issues else "Sorun yok"
-            loc_cell = f"`~/mycodespaces/{p.entry.name}` ({branch_txt}) — {issue_txt}"
+            loc_cell = f"`~/Job/{p.entry.name}` ({branch_txt}) — {issue_txt}"
             desc = p.entry.description.replace("|", "\\|")
             lines.append(f"| {icon} | **{p.entry.name}** | {desc} | {live_cell} | {test_cell} | {loc_cell} |")
 

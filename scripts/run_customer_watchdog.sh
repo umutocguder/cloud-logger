@@ -4,5 +4,5 @@
 # Licensed under the MIT License.
 
 set -euo pipefail
-cd /Users/umut/mycodespaces/cloud-logger
+cd /Users/umut/Job/personal/cloud-logger
 /usr/bin/python3 -m src.customer_watchdog --tiers P0,P1 || true

@@ -4,5 +4,5 @@
 # Licensed under the MIT License.
 
 set -euo pipefail
-cd /Users/umut/mycodespaces/cloud-logger
+cd /Users/umut/Job/personal/cloud-logger
 exec /usr/bin/python3 -m src.telegram_bot
