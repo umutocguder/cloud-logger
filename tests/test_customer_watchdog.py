@@ -2,16 +2,17 @@
 # Copyright (c) 2026 11Hopem. All rights reserved.
 # Licensed under the MIT License.
 
-"""Unit tests for the customer watchdog and Telegram bot command handler."""
+"""Unit tests for the customer watchdog, Telegram splitter, and full-status bot handler."""
 
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from src.customer_watchdog import compute_transitions, format_outage_alert, run_watchdog
+from src.customer_watchdog import compute_transitions, run_watchdog
 from src.system_report import EndpointProbe, ProjectEntry
 from src.telegram_bot import handle_command
+from src.telegram_notifier import split_telegram_message
 
 MINI_INDEX = """# Proje dizini
 
@@ -35,7 +36,7 @@ class TestCustomerWatchdog(unittest.TestCase):
         self.assertEqual(recovered, [])
         self.assertEqual(tls, [])
 
-    def test_outage_and_recovery_transitions_with_anti_spam(self):
+    def test_only_notifies_on_problems_and_never_spams_or_sends_all_good(self):
         with tempfile.TemporaryDirectory() as tmp:
             idx = Path(tmp) / "index.md"
             idx.write_text(MINI_INDEX, encoding="utf-8")
@@ -77,7 +78,7 @@ class TestCustomerWatchdog(unittest.TestCase):
             self.assertEqual(r2["newly_down"], [])
             self.assertEqual(len(sent_tg), 1)
 
-            # 3rd run: recovery triggers recovery notification
+            # 3rd run: recovery updates state silently (no unsolicited "all good" message)
             r3 = run_watchdog(
                 index_path=idx,
                 tiers=("P0",),
@@ -88,32 +89,54 @@ class TestCustomerWatchdog(unittest.TestCase):
                 macos_notifier=lambda t, m, s: sent_mac.append((t, m)) or True,
             )
             self.assertEqual(r3["recovered"], ["boutique-platform"])
-            self.assertEqual(len(sent_tg), 2)
-            self.assertIn("Düzeldi", sent_tg[1])
+            self.assertEqual(len(sent_tg), 1)
 
-    def test_telegram_bot_help_and_durum_from_snapshot(self):
-        self.assertIn("/musteri", handle_command("/yardim"))
+    def test_telegram_bot_returns_full_itemized_report_on_durum_and_natural_text(self):
+        self.assertIn("/durum", handle_command("/yardim"))
         with tempfile.TemporaryDirectory() as tmp:
             snap = Path(tmp) / "status.json"
             snap.write_text(
                 json.dumps(
                     {
-                        "generated_at": "2026-12-24T19:00:00",
+                        "generated_at": "2026-12-24T21:00:00",
                         "alerts": {"p0_critical": [], "service_critical": [], "agent_failures": []},
-                        "agents": [{"label": "com.11hopem.test", "last_exit_code": 0}],
+                        "agents": [{"label": "com.11hopem.customer-watchdog", "pid": None, "last_exit_code": 0}],
                         "projects": [
                             {
-                                "entry": {"name": "boutique-platform", "tier": "P0", "archived": False},
-                                "probe": {"up": True, "status": 200, "latency_ms": 200},
+                                "entry": {
+                                    "name": "boutique-platform",
+                                    "tier": "P0",
+                                    "url": "https://missbetyy.com",
+                                    "archived": False,
+                                },
+                                "probe": {"up": True, "status": 200, "latency_ms": 200, "tls_days": 50},
+                                "tests": {"test_file_count": 28, "framework": "npm-test", "coverage_pct": None},
+                                "git": {"branch": "dev"},
+                                "ci_conclusion": "success",
+                                "severity": "healthy",
+                                "issues": [],
                             }
                         ],
                     }
                 ),
                 encoding="utf-8",
             )
-            reply = handle_command("/durum", json_path=snap)
-            self.assertIn("P0 Müşteri: <b>1/1</b>", reply)
-            self.assertIn("Aktif kritik sorun yok", reply)
+            fake_backend = lambda: (True, 404, 180, None)
+            reply = handle_command("sistem ne durumda", json_path=snap, backend_prober=fake_backend)
+            self.assertIn("11Hopem Tam Sistem Durumu", reply)
+            self.assertIn("hopem-software-cloud", reply)
+            self.assertIn("missbetyy.com", reply)
+            self.assertIn("28 test/npm-test", reply)
+            self.assertIn("com.11hopem.customer-watchdog", reply)
+
+    def test_split_telegram_message_preserves_all_lines(self):
+        long_text = "\n".join(f"Line {i:03d}: " + ("x" * 80) for i in range(100))
+        chunks = split_telegram_message(long_text, max_chars=1000)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 1000)
+        self.assertIn("Line 000:", chunks[0])
+        self.assertIn("Line 099:", chunks[-1])
 
 
 if __name__ == "__main__":

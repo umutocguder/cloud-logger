@@ -163,11 +163,6 @@ def run_watchdog(
             summary = ", ".join(f"{e.name} ({p.error})" for e, p in newly_down[:3])
             macos_notifier(title, summary, "Customer Watchdog")
 
-        if recovered:
-            telegram_sender(format_recovery_alert(recovered))
-            summary = ", ".join(e.name for e, _ in recovered[:3])
-            macos_notifier("Servis Düzeldi", f"Tekrar ayakta: {summary}", "Customer Watchdog")
-
         if tls_warnings:
             telegram_sender(format_tls_alert(tls_warnings))
 

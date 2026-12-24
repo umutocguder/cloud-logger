@@ -2,34 +2,35 @@
 # Copyright (c) 2026 11Hopem. All rights reserved.
 # Licensed under the MIT License.
 
-"""Private Telegram command bot for on-demand 11Hopem system status queries.
+"""Private Telegram command bot for full on-demand 11Hopem system status reports.
 
 Security:
 - Runs via outbound HTTPS long-polling (no open inbound ports or public URLs).
 - Strictly authorized to a single TELEGRAM_CHAT_ID; all other chats are ignored.
 - Credentials are loaded from environment variables or macOS Keychain only.
 
-Commands:
-- /durum   : Executive summary of live sites, P0 customers, and LaunchAgents
-- /musteri : Live probe of P0 customer services right now (HTTP, ms, SSL)
-- /botlar  : Current macOS LaunchAgent health list
-- /rapor   : Regenerate local REPORT.md and return compact summary
-- /yardim  : List available commands
+Behavior:
+- Never sends unsolicited "all good" messages.
+- When the user asks for status (/durum, /rapor, or natural Turkish prompts like
+  "sistem ne durumda"), returns the complete itemized breakdown: executive summary,
+  shared Firebase backend health, every P0/P1/P2/P3 project (live link, HTTP, ms,
+  SSL days, test files, CI, git issues), and every macOS LaunchAgent.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from src.customer_watchdog import run_watchdog
 from src.healthcheck import get_launchctl_output, parse_launchctl_list
-from src.system_report import DEFAULT_JSON_PATH, generate_system_report
+from src.system_report import DEFAULT_JSON_PATH, TIER_TITLES, generate_system_report
 from src.telegram_notifier import (
     TELEGRAM_API_BASE,
     TelegramCredentials,
@@ -37,24 +38,172 @@ from src.telegram_notifier import (
     send_telegram_message,
 )
 
+FIREBASE_BACKEND_URL = "https://firestore.googleapis.com/v1/projects/hopem-software-cloud/databases/(default)/documents"
 
-def handle_command(command: str, json_path: Path = DEFAULT_JSON_PATH) -> str:
+
+def probe_firebase_backend(timeout: int = 8) -> Tuple[bool, Optional[int], Optional[int], Optional[str]]:
+    """Verify reachability of the shared hopem-software-cloud Firestore REST endpoint."""
+    start = time.monotonic()
+    req = urllib.request.Request(FIREBASE_BACKEND_URL, headers={"User-Agent": "cloud-logger-bot/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return True, res.status, round((time.monotonic() - start) * 1000), None
+    except urllib.error.HTTPError as exc:
+        # 401/403/404 on root collection means Firestore API is reachable and security rules are active.
+        latency = round((time.monotonic() - start) * 1000)
+        if exc.code in (401, 403, 404):
+            return True, exc.code, latency, None
+        return False, exc.code, latency, f"HTTP {exc.code}"
+    except (OSError, ValueError) as exc:
+        return False, None, None, str(getattr(exc, "reason", exc))[:60]
+
+
+def _esc(value: object) -> str:
+    return html.escape(str(value or ""))
+
+
+def _format_project_line(p: Dict) -> str:
+    entry = p.get("entry") or {}
+    probe = p.get("probe")
+    tests = p.get("tests") or {}
+    git = p.get("git") or {}
+    ci = p.get("ci_conclusion")
+    issues = p.get("issues") or []
+    sev = p.get("severity", "healthy")
+
+    icon = {"critical": "🔴", "warning": "🟡", "healthy": "🟢", "archived": "⚪"}.get(sev, "⚪")
+    name = _esc(entry.get("name", ""))
+    url = entry.get("url")
+
+    parts: List[str] = [f"{icon} <b>{name}</b>"]
+
+    if url and probe:
+        if probe.get("up"):
+            tls = f", SSL {probe['tls_days']}g" if probe.get("tls_days") is not None else ""
+            parts.append(f'<a href="{_esc(url)}">{_esc(url.replace("https://", ""))}</a> ({probe.get("status")} · {probe.get("latency_ms")}ms{tls})')
+        else:
+            parts.append(f'<a href="{_esc(url)}">KAPALI</a> ({_esc(probe.get("error"))})')
+
+    test_count = tests.get("test_file_count", 0)
+    fw = tests.get("framework")
+    test_str = f"{test_count} test" + (f"/{fw}" if fw else "") if test_count else "test yok"
+    if tests.get("coverage_pct") is not None:
+        test_str += f" cov %{tests['coverage_pct']:g}"
+    if ci:
+        ci_icon = "✅" if ci == "success" else ("🔴" if ci in ("failure", "timed_out", "startup_failure") else "⚪")
+        test_str += f" · CI {ci_icon}"
+    parts.append(test_str)
+
+    branch = git.get("branch")
+    if issues:
+        parts.append(f"⚠️ {_esc(', '.join(issues))}")
+    elif branch:
+        parts.append(f"<code>{_esc(branch)}</code>")
+
+    return " — ".join(parts)
+
+
+def format_full_status_report(
+    snapshot: Dict,
+    backend_status: Optional[Tuple[bool, Optional[int], Optional[int], Optional[str]]] = None,
+    refreshed: bool = False,
+) -> str:
+    """Build a complete, itemized HTML report covering every site, backend, test, CI, and LaunchAgent."""
+    all_projects = snapshot.get("projects", [])
+    active = [p for p in all_projects if not (p.get("entry") or {}).get("archived")]
+    live = [p for p in active if p.get("probe")]
+    live_up = sum(1 for p in live if (p.get("probe") or {}).get("up"))
+    p0_live = [p for p in live if (p.get("entry") or {}).get("tier") == "P0"]
+    p0_up = sum(1 for p in p0_live if (p.get("probe") or {}).get("up"))
+
+    agents = snapshot.get("agents", [])
+    agents_ok = sum(1 for a in agents if a.get("last_exit_code") == 0)
+    with_tests = sum(1 for p in active if (p.get("tests") or {}).get("test_file_count", 0) > 0)
+    total_test_files = sum((p.get("tests") or {}).get("test_file_count", 0) for p in active)
+    clean_projects = sum(1 for p in active if p.get("severity") == "healthy")
+    alerts = snapshot.get("alerts") or {}
+
+    gen_at = str(snapshot.get("generated_at", ""))[:19].replace("T", " ")
+
+    lines: List[str] = [
+        "📊 <b>11Hopem Tam Sistem Durumu</b>" + (" (canlı tarama)" if refreshed else ""),
+        f"<i>Zaman: {_esc(gen_at)}</i>",
+        "",
+        "<b>Yönetici Özeti</b>",
+        f"• P0 Müşteri: <b>{p0_up}/{len(p0_live)}</b> {'🟢' if p0_up == len(p0_live) else '🔴'}",
+        f"• Canlı Web Siteleri: <b>{live_up}/{len(live)}</b> {'🟢' if live_up == len(live) else '🔴'}",
+        f"• Mac Otomasyonları: <b>{agents_ok}/{len(agents)}</b> {'🟢' if agents_ok == len(agents) else '🔴'}",
+        f"• Genel Proje Sağlığı: <b>{clean_projects}/{len(active)}</b> temiz",
+        f"• Test Envanteri: <b>{with_tests}/{len(active)}</b> projede ({total_test_files} test dosyası)",
+    ]
+
+    if backend_status is not None:
+        b_ok, b_code, b_ms, b_err = backend_status
+        if b_ok:
+            lines.append(f"• Ortak Backend (Firebase <code>hopem-software-cloud</code>): 🟢 erişilebilir ({b_ms} ms, güvenlik kuralları aktif)")
+        else:
+            lines.append(f"• Ortak Backend (Firebase <code>hopem-software-cloud</code>): 🔴 SORUN ({_esc(b_err or b_code)})")
+
+    p0_alerts = alerts.get("p0_critical") or []
+    svc_alerts = alerts.get("service_critical") or []
+    ag_alerts = alerts.get("agent_failures") or []
+    if p0_alerts or svc_alerts or ag_alerts:
+        lines.extend(["", "<b>🚨 Aktif Kritik Uyarılar</b>"])
+        for item in p0_alerts:
+            lines.append(f"🔴 [P0] {_esc(item)}")
+        for item in svc_alerts:
+            lines.append(f"🔴 [Site] {_esc(item)}")
+        for item in ag_alerts:
+            lines.append(f"🔴 [Bot] {_esc(item)}")
+    else:
+        lines.append("• Kritik Kesinti: 🟢 Yok")
+
+    sev_rank = {"critical": 0, "warning": 1, "healthy": 2, "archived": 3}
+
+    for tier in ("P0", "P1", "P2", "P3"):
+        tier_items = sorted(
+            [p for p in active if (p.get("entry") or {}).get("tier") == tier],
+            key=lambda x: (sev_rank.get(x.get("severity", "healthy"), 9), (x.get("entry") or {}).get("name", "").lower()),
+        )
+        if not tier_items:
+            continue
+        lines.extend(["", f"<b>{_esc(TIER_TITLES[tier])} ({len(tier_items)})</b>"])
+        for p in tier_items:
+            lines.append(_format_project_line(p))
+
+    lines.extend(["", f"<b>Mac Otomasyonları / LaunchAgents ({agents_ok}/{len(agents)})</b>"])
+    for a in sorted(agents, key=lambda x: (0 if x.get("last_exit_code", 0) != 0 else 1, x.get("label", ""))):
+        a_icon = "🟢" if a.get("last_exit_code") == 0 else "🔴"
+        pid_txt = f"PID {a['pid']}" if a.get("pid") else "beklemede"
+        lines.append(f"{a_icon} <code>{_esc(a.get('label'))}</code> ({pid_txt}, exit {a.get('last_exit_code')})")
+
+    return "\n".join(lines)
+
+
+def handle_command(
+    command: str,
+    json_path: Path = DEFAULT_JSON_PATH,
+    backend_prober=probe_firebase_backend,
+) -> str:
     """Execute an authorized bot command and return an HTML-formatted Telegram reply."""
-    cmd = (command or "").strip().split()[0].lower() if command else ""
-    if "@" in cmd:
-        cmd = cmd.split("@", 1)[0]
+    raw = (command or "").strip()
+    lower = raw.lower()
+    first = lower.split()[0] if lower else ""
+    if "@" in first:
+        first = first.split("@", 1)[0]
 
-    if cmd in ("/start", "/yardim", "/help"):
+    if first in ("/start", "/yardim", "/help"):
         return (
             "📡 <b>11Hopem Sistem Durumu Botu</b>\n\n"
-            "• /durum — Genel sistem özeti\n"
-            "• /musteri — P0 müşteri servislerine anlık canlı kontrol\n"
+            "• /durum — Tüm siteler, backend, testler, CI ve Mac botları (eksiksiz tek tek)\n"
+            "• /rapor — Tüm sistemi canlıdan yeniden tarayıp eksiksiz rapor gönder\n"
+            "• /musteri — P0 müşteri servislerine anlık canlı ping\n"
             "• /botlar — Mac LaunchAgent durumları\n"
-            "• /rapor — REPORT.md'yi tazele ve özet gönder\n"
-            "• /yardim — Bu menü"
+            "• /yardim — Bu menü\n\n"
+            "<i>Not: Otomatik mesajlar yalnızca bir sıkıntı olduğunda gönderilir.</i>"
         )
 
-    if cmd == "/musteri":
+    if first == "/musteri":
         summary = run_watchdog(tiers=("P0",), notify=False)
         if summary.get("offline_suspected"):
             return "⚠️ Mac şu an internete erişemiyor görünüyor."
@@ -62,84 +211,43 @@ def handle_command(command: str, json_path: Path = DEFAULT_JSON_PATH) -> str:
         for r in summary.get("results", []):
             if r["up"]:
                 tls = f" · SSL {r['tls_days']}g" if r.get("tls_days") is not None else ""
-                lines.append(f"🟢 <b>{r['name']}</b> — HTTP {r['status']} ({r['latency_ms']} ms{tls})")
+                lines.append(f'🟢 <b>{_esc(r["name"])}</b> — <a href="{_esc(r["url"])}">{_esc(r["url"].replace("https://", ""))}</a> (HTTP {r["status"]} · {r["latency_ms"]} ms{tls})')
             else:
-                lines.append(f"🔴 <b>{r['name']}</b> — KAPALI ({r.get('error')})")
+                lines.append(f'🔴 <b>{_esc(r["name"])}</b> — KAPALI ({_esc(r.get("error"))}) · {_esc(r["url"])}')
         lines.append(f"\n<i>{datetime.now():%d.%m.%Y %H:%M:%S}</i>")
         return "\n".join(lines)
 
-    if cmd == "/botlar":
+    if first == "/botlar":
         try:
             agents = parse_launchctl_list(get_launchctl_output())
         except Exception:
             return "⚠️ launchctl okunamadı."
         failing = [a for a in agents if not a.is_healthy]
-        lines = [
-            f"🤖 <b>Mac Otomasyonları:</b> {len(agents) - len(failing)}/{len(agents)} sağlıklı",
-            "",
-        ]
-        if failing:
-            lines.append("<b>Hatalı servisler:</b>")
-            for a in failing:
-                lines.append(f"🔴 <code>{a.label}</code> (exit {a.last_exit_code})")
-        else:
-            lines.append("🟢 Tüm LaunchAgent servisleri <code>exit 0</code>.")
+        lines = [f"🤖 <b>Mac Otomasyonları ({len(agents) - len(failing)}/{len(agents)} sağlıklı)</b>", ""]
+        for a in sorted(agents, key=lambda x: (0 if not x.is_healthy else 1, x.label)):
+            icon = "🟢" if a.is_healthy else "🔴"
+            pid_txt = f"PID {a.pid}" if a.pid is not None else "beklemede"
+            lines.append(f"{icon} <code>{_esc(a.label)}</code> ({pid_txt}, exit {a.last_exit_code})")
         return "\n".join(lines)
 
-    if cmd == "/rapor":
-        snapshot = generate_system_report(check_ci=False, run_tests=False, notify_macos=False)
-        return _format_snapshot_summary(snapshot, refreshed=True)
+    if first == "/rapor":
+        snapshot = generate_system_report(check_ci=True, run_tests=False, notify_macos=False)
+        return format_full_status_report(snapshot, backend_status=backend_prober(), refreshed=True)
 
-    if cmd == "/durum":
+    is_status_query = first == "/durum" or any(
+        kw in lower for kw in ("durum", "sistem", "rapor", "status", "health", "hepsi")
+    )
+    if is_status_query:
         if json_path.is_file():
             try:
                 snapshot = json.loads(json_path.read_text(encoding="utf-8"))
-                return _format_snapshot_summary(snapshot, refreshed=False)
+                return format_full_status_report(snapshot, backend_status=backend_prober(), refreshed=False)
             except (OSError, json.JSONDecodeError):
                 pass
-        snapshot = generate_system_report(check_ci=False, run_tests=False, notify_macos=False)
-        return _format_snapshot_summary(snapshot, refreshed=True)
+        snapshot = generate_system_report(check_ci=True, run_tests=False, notify_macos=False)
+        return format_full_status_report(snapshot, backend_status=backend_prober(), refreshed=True)
 
-    return "Bilinmeyen komut. Kullanım için /yardim yazabilirsin."
-
-
-def _format_snapshot_summary(snapshot: Dict, refreshed: bool = False) -> str:
-    projects = [p for p in snapshot.get("projects", []) if not p.get("entry", {}).get("archived")]
-    live = [p for p in projects if p.get("probe")]
-    live_up = sum(1 for p in live if p["probe"].get("up"))
-    p0_live = [p for p in live if p["entry"].get("tier") == "P0"]
-    p0_up = sum(1 for p in p0_live if p["probe"].get("up"))
-    agents = snapshot.get("agents", [])
-    agents_ok = sum(1 for a in agents if a.get("last_exit_code") == 0)
-    alerts = snapshot.get("alerts", {})
-
-    p0_alerts: List[str] = alerts.get("p0_critical", [])
-    svc_alerts: List[str] = alerts.get("service_critical", [])
-    ag_alerts: List[str] = alerts.get("agent_failures", [])
-
-    header = "📊 <b>11Hopem Sistem Özeti</b>" + (" (taze)" if refreshed else "")
-    lines = [
-        header,
-        f"• P0 Müşteri: <b>{p0_up}/{len(p0_live)}</b> {'🟢' if p0_up == len(p0_live) else '🔴'}",
-        f"• Tüm Canlılar: <b>{live_up}/{len(live)}</b> {'🟢' if live_up == len(live) else '🔴'}",
-        f"• Mac Botları: <b>{agents_ok}/{len(agents)}</b> {'🟢' if agents_ok == len(agents) else '🔴'}",
-    ]
-
-    if p0_alerts or svc_alerts or ag_alerts:
-        lines.append("")
-        lines.append("<b>Aktif Uyarılar:</b>")
-        for item in p0_alerts[:5]:
-            lines.append(f"🔴 [P0] {item}")
-        for item in svc_alerts[:5]:
-            lines.append(f"🔴 [Site] {item}")
-        for item in ag_alerts[:5]:
-            lines.append(f"🔴 [Bot] {item}")
-    else:
-        lines.append("\n🟢 Aktif kritik sorun yok.")
-
-    gen_at = snapshot.get("generated_at", "")[:19].replace("T", " ")
-    lines.append(f"\n<i>Son tarama: {gen_at}</i>")
-    return "\n".join(lines)
+    return "Kullanım için /durum (tam rapor), /rapor (canlı tarama), /musteri veya /yardim yazabilirsin."
 
 
 def _poll_updates(creds: TelegramCredentials, offset: int, timeout_sec: int = 30) -> List[Dict]:
