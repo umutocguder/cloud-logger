@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from src.customer_watchdog import run_watchdog
-from src.healthcheck import get_launchctl_output, parse_launchctl_list
+from src.healthcheck import enrich_agent_statuses, get_launchctl_output, parse_launchctl_list
 from src.system_report import DEFAULT_JSON_PATH, TIER_TITLES, generate_system_report
 from src.telegram_notifier import (
     TELEGRAM_API_BASE,
@@ -174,8 +174,10 @@ def format_full_status_report(
     lines.extend(["", f"<b>Mac Otomasyonları / LaunchAgents ({agents_ok}/{len(agents)})</b>"])
     for a in sorted(agents, key=lambda x: (0 if x.get("last_exit_code", 0) != 0 else 1, x.get("label", ""))):
         a_icon = "🟢" if a.get("last_exit_code") == 0 else "🔴"
-        pid_txt = f"PID {a['pid']}" if a.get("pid") else "beklemede"
-        lines.append(f"{a_icon} <code>{_esc(a.get('label'))}</code> ({pid_txt}, exit {a.get('last_exit_code')})")
+        pid_txt = f"aktif PID {a['pid']}" if a.get("pid") else "beklemede"
+        sched_txt = f" · ⏰ {_esc(a['schedule'])}" if a.get("schedule") else ""
+        last_txt = f" · son: {_esc(a['last_run'])}" if a.get("last_run") else ""
+        lines.append(f"{a_icon} <code>{_esc(a.get('label'))}</code> ({pid_txt}, exit {a.get('last_exit_code')}{sched_txt}{last_txt})")
 
     return "\n".join(lines)
 
@@ -219,15 +221,17 @@ def handle_command(
 
     if first == "/botlar":
         try:
-            agents = parse_launchctl_list(get_launchctl_output())
+            agents = enrich_agent_statuses(parse_launchctl_list(get_launchctl_output()))
         except Exception:
             return "⚠️ launchctl okunamadı."
         failing = [a for a in agents if not a.is_healthy]
         lines = [f"🤖 <b>Mac Otomasyonları ({len(agents) - len(failing)}/{len(agents)} sağlıklı)</b>", ""]
         for a in sorted(agents, key=lambda x: (0 if not x.is_healthy else 1, x.label)):
             icon = "🟢" if a.is_healthy else "🔴"
-            pid_txt = f"PID {a.pid}" if a.pid is not None else "beklemede"
-            lines.append(f"{icon} <code>{_esc(a.label)}</code> ({pid_txt}, exit {a.last_exit_code})")
+            pid_txt = f"aktif PID {a.pid}" if a.pid is not None else "beklemede"
+            sched_txt = f" · ⏰ {_esc(a.schedule)}" if a.schedule else ""
+            last_txt = f" · son: {_esc(a.last_run)}" if a.last_run else ""
+            lines.append(f"{icon} <code>{_esc(a.label)}</code> ({pid_txt}, exit {a.last_exit_code}{sched_txt}{last_txt})")
         return "\n".join(lines)
 
     if first == "/rapor":

@@ -35,7 +35,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
-from src.healthcheck import AgentStatus, get_launchctl_output, parse_launchctl_list, send_macos_notification
+from src.healthcheck import (
+    AgentStatus,
+    enrich_agent_statuses,
+    get_launchctl_output,
+    parse_launchctl_list,
+    send_macos_notification,
+)
 
 HOME = Path.home()
 WORKSPACES_ROOT = HOME / "Job"
@@ -745,13 +751,15 @@ def render_markdown_report(
     lines.extend([
         "## Mac Otomasyonları (LaunchAgents)",
         "",
-        "| Durum | Servis Etiketi | PID | Son Exit Code |",
-        "|---|---|---|---|",
+        "| Durum | Servis Etiketi | Çalışma | Zamanlama | Son Çalışma | Exit |",
+        "|---|---|---|---|---|---|",
     ])
     for agent in sorted(agents, key=lambda a: (0 if not a.is_healthy else 1, a.label)):
         icon = "🟢" if agent.is_healthy else "🔴"
-        pid_str = str(agent.pid) if agent.pid is not None else "—"
-        lines.append(f"| {icon} | `{agent.label}` | {pid_str} | `{agent.last_exit_code}` |")
+        state_str = f"aktif (PID {agent.pid})" if agent.pid is not None else "beklemede"
+        sched_str = agent.schedule or "—"
+        last_str = agent.last_run or "—"
+        lines.append(f"| {icon} | `{agent.label}` | {state_str} | {sched_str} | {last_str} | `{agent.last_exit_code}` |")
     lines.append("")
 
     # Test & coverage summary
@@ -799,7 +807,7 @@ def generate_system_report(
         )
 
     try:
-        agents = parse_launchctl_list(get_launchctl_output())
+        agents = enrich_agent_statuses(parse_launchctl_list(get_launchctl_output()))
     except Exception:
         agents = []
 

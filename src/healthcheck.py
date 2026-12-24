@@ -12,15 +12,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import plistlib
 import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 MONITORED_PREFIXES = ("com.11hopem.", "com.umut.", "ai.openclaw.")
 SELF_LABEL = "com.11hopem.launchagent-healthcheck"
 DEFAULT_LOG_PATH = Path.home() / "Library" / "Logs" / "cloud-logger" / "healthcheck.jsonl"
+DEFAULT_LAUNCH_AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
+WEEKDAY_NAMES_TR = {0: "Paz", 1: "Pzt", 2: "Sal", 3: "Çar", 4: "Per", 5: "Cum", 6: "Cmt", 7: "Paz"}
 
 
 @dataclass(frozen=True)
@@ -28,10 +31,116 @@ class AgentStatus:
     label: str
     pid: Optional[int]
     last_exit_code: int
+    schedule: Optional[str] = None
+    last_run: Optional[str] = None
 
     @property
     def is_healthy(self) -> bool:
         return self.last_exit_code == 0
+
+
+def _format_calendar_entry(entry: dict) -> str:
+    hour = entry.get("Hour")
+    minute = entry.get("Minute", 0)
+    weekday = entry.get("Weekday")
+    day = entry.get("Day")
+
+    time_part = f"{int(hour):02d}:{int(minute):02d}" if hour is not None else f":{int(minute):02d}"
+    if day is not None:
+        return f"ayın {int(day)}'i {time_part}"
+    if weekday is not None:
+        day_name = WEEKDAY_NAMES_TR.get(int(weekday), f"G{weekday}")
+        return f"{day_name} {time_part}"
+    if hour is not None:
+        return f"her gün {time_part}"
+    return f"her saat {time_part}"
+
+
+def format_plist_schedule(plist_data: dict) -> str:
+    """Format LaunchAgent plist scheduling keys into a concise Turkish schedule label."""
+    keep_alive = plist_data.get("KeepAlive")
+    if keep_alive is True or (isinstance(keep_alive, dict) and keep_alive):
+        return "sürekli (daemon)"
+
+    parts: List[str] = []
+    cal = plist_data.get("StartCalendarInterval")
+    if isinstance(cal, dict):
+        parts.append(_format_calendar_entry(cal))
+    elif isinstance(cal, list) and cal:
+        formatted = [_format_calendar_entry(item) for item in cal if isinstance(item, dict)]
+        if formatted:
+            parts.append(", ".join(formatted[:4]) + (f" (+{len(formatted) - 4})" if len(formatted) > 4 else ""))
+
+    interval = plist_data.get("StartInterval")
+    if isinstance(interval, int) and interval > 0:
+        if interval < 60:
+            parts.append(f"her {interval} sn")
+        elif interval < 3600:
+            parts.append(f"her {interval // 60} dk")
+        else:
+            hours = interval // 3600
+            parts.append("saatte bir" if hours == 1 else f"her {hours} saat")
+
+    if not parts and plist_data.get("RunAtLoad"):
+        return "açılışta"
+    return " · ".join(parts) if parts else "manuel / tanımsız"
+
+
+def load_plist_metadata(agents_dir: Path = DEFAULT_LAUNCH_AGENTS_DIR) -> Dict[str, Tuple[str, Optional[str]]]:
+    """Read schedule and latest log modification time for each LaunchAgent plist."""
+    metadata: Dict[str, Tuple[str, Optional[str]]] = {}
+    if not agents_dir.is_dir():
+        return metadata
+
+    for plist_path in sorted(agents_dir.glob("*.plist")):
+        try:
+            data = plistlib.loads(plist_path.read_bytes())
+        except Exception:
+            continue
+        label = str(data.get("Label") or "").strip()
+        if not label:
+            continue
+
+        schedule = format_plist_schedule(data)
+        latest_mtime: Optional[float] = None
+        for key in ("StandardOutPath", "StandardErrorPath"):
+            log_raw = data.get(key)
+            if not log_raw:
+                continue
+            log_file = Path(str(log_raw)).expanduser()
+            try:
+                if log_file.is_file() and log_file.stat().st_size > 0:
+                    mtime = log_file.stat().st_mtime
+                    if latest_mtime is None or mtime > latest_mtime:
+                        latest_mtime = mtime
+            except OSError:
+                continue
+
+        last_run = datetime.fromtimestamp(latest_mtime).strftime("%d.%m %H:%M") if latest_mtime is not None else None
+        metadata[label] = (schedule, last_run)
+
+    return metadata
+
+
+def enrich_agent_statuses(
+    agents: Sequence[AgentStatus],
+    agents_dir: Path = DEFAULT_LAUNCH_AGENTS_DIR,
+) -> List[AgentStatus]:
+    """Attach plist schedule and last log run timestamp to parsed AgentStatus items."""
+    meta = load_plist_metadata(agents_dir)
+    enriched: List[AgentStatus] = []
+    for agent in agents:
+        schedule, last_run = meta.get(agent.label, (agent.schedule, agent.last_run))
+        enriched.append(
+            AgentStatus(
+                label=agent.label,
+                pid=agent.pid,
+                last_exit_code=agent.last_exit_code,
+                schedule=schedule,
+                last_run=last_run,
+            )
+        )
+    return enriched
 
 
 def parse_launchctl_list(output: str, prefixes: Sequence[str] = MONITORED_PREFIXES) -> List[AgentStatus]:
