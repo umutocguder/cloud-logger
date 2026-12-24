@@ -36,7 +36,7 @@ class AgentStatus:
 
     @property
     def is_healthy(self) -> bool:
-        return self.last_exit_code == 0
+        return self.pid is not None or self.last_exit_code == 0
 
 
 def _format_calendar_entry(entry: dict) -> str:

@@ -117,7 +117,7 @@ def format_full_status_report(
     p0_up = sum(1 for p in p0_live if (p.get("probe") or {}).get("up"))
 
     agents = snapshot.get("agents", [])
-    agents_ok = sum(1 for a in agents if a.get("last_exit_code") == 0)
+    agents_ok = sum(1 for a in agents if a.get("pid") is not None or a.get("last_exit_code") == 0)
     with_tests = sum(1 for p in active if (p.get("tests") or {}).get("test_file_count", 0) > 0)
     total_test_files = sum((p.get("tests") or {}).get("test_file_count", 0) for p in active)
     clean_projects = sum(1 for p in active if p.get("severity") == "healthy")
@@ -172,8 +172,9 @@ def format_full_status_report(
             lines.append(_format_project_line(p))
 
     lines.extend(["", f"<b>Mac Otomasyonları / LaunchAgents ({agents_ok}/{len(agents)})</b>"])
-    for a in sorted(agents, key=lambda x: (0 if x.get("last_exit_code", 0) != 0 else 1, x.get("label", ""))):
-        a_icon = "🟢" if a.get("last_exit_code") == 0 else "🔴"
+    for a in sorted(agents, key=lambda x: (0 if (x.get("pid") is None and x.get("last_exit_code", 0) != 0) else 1, x.get("label", ""))):
+        is_ok = a.get("pid") is not None or a.get("last_exit_code") == 0
+        a_icon = "🟢" if is_ok else "🔴"
         pid_txt = f"aktif PID {a['pid']}" if a.get("pid") else "beklemede"
         sched_txt = f" · ⏰ {_esc(a['schedule'])}" if a.get("schedule") else ""
         last_txt = f" · son: {_esc(a['last_run'])}" if a.get("last_run") else ""

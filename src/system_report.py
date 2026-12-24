@@ -507,6 +507,27 @@ def inspect_test_suite(path: Path, run_tests: bool = False, timeout: int = 45) -
     )
 
 
+CATEGORY_SUBDIRS = (
+    "personal",
+    "*-bots",
+    "11hopem-saas",
+    "11hopem-family",
+    "11hopem-customers",
+)
+
+
+def resolve_project_path(workspaces_root: Path, name: str) -> Path:
+    """Locate a project folder directly under workspaces_root or inside its category subfolder."""
+    direct = workspaces_root / name
+    if direct.is_dir():
+        return direct
+    for sub in CATEGORY_SUBDIRS:
+        candidate = workspaces_root / sub / name
+        if candidate.is_dir():
+            return candidate
+    return direct
+
+
 def evaluate_project(
     entry: ProjectEntry,
     workspaces_root: Path = WORKSPACES_ROOT,
@@ -514,7 +535,7 @@ def evaluate_project(
     run_tests: bool = False,
 ) -> ProjectReport:
     """Collect full health telemetry for a single project."""
-    local_path = workspaces_root / entry.name
+    local_path = resolve_project_path(workspaces_root, entry.name)
     on_disk = local_path.is_dir()
     probe = check_http_endpoint(entry.url) if entry.url and not entry.archived else None
     git = inspect_git_state(local_path) if on_disk else GitState(is_git=False)
@@ -741,7 +762,8 @@ def render_markdown_report(
             test_cell = _format_test_cell(p.tests, p.ci_conclusion)
             branch_txt = f"`{p.git.branch}`" if p.git.branch else "—"
             issue_txt = ", ".join(p.issues) if p.issues else "Sorun yok"
-            loc_cell = f"`~/Job/{p.entry.name}` ({branch_txt}) — {issue_txt}"
+            rel_loc = p.local_path.replace(str(HOME), "~")
+            loc_cell = f"`{rel_loc}` ({branch_txt}) — {issue_txt}"
             desc = p.entry.description.replace("|", "\\|")
             lines.append(f"| {icon} | **{p.entry.name}** | {desc} | {live_cell} | {test_cell} | {loc_cell} |")
 
