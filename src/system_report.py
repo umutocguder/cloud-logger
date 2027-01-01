@@ -522,9 +522,10 @@ def resolve_project_path(workspaces_root: Path, name: str) -> Path:
     if direct.is_dir():
         return direct
     for sub in CATEGORY_SUBDIRS:
-        candidate = workspaces_root / sub / name
-        if candidate.is_dir():
-            return candidate
+        for category in sorted(workspaces_root.glob(sub)):
+            candidate = category / name
+            if candidate.is_dir():
+                return candidate
     return direct
 
 
